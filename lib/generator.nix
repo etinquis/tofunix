@@ -4,14 +4,15 @@
   fullSpec,
   ...
 }: let
-  inherit (lib) concatStrings mapAttrsToList;
+  inherit (lib) concatStrings mapAttrsToList strings;
+  inherit (strings) escapeNixString;
   inherit (fullSpec) provider version source spec;
 
   cleanDescription = val:
-    builtins.replaceStrings 
-    [ "\${" "''" ] 
-    [ "''\${" "'''" ] 
-    (val.description or "");
+    escapeNixString (val.description or "");
+
+  computedOnly = value:
+    (value.computed or false) && !(value.optional or false) && !(value.required or false);
 
   genObjectOptions = typ:
     concatStrings (mapAttrsToList (name: value: ''
@@ -49,28 +50,26 @@
       or (builtins.trace "[tofunix] warning, found unknown type: ${typ}" "types.unspecified");
   convertType = typ:
     builtins.addErrorContext "[tofunix] while converting type ${builtins.toJSON typ}"
-    "(types.either referenceType (${convertTypeInner typ}))";
-  convertNestedType = typ:
-    let
-      submod = ''
-        types.submodule {
-          options = {
-            ${mkAttributes typ.attributes or {}}
-          };
-        }
-      '';
-      listof = "types.listOf (${submod})";
-      attrsof = "types.attrsOf (${submod})";
+    "(types.nullOr (types.either referenceType (${convertTypeInner typ})))";
+  convertNestedType = typ: let
+    submod = ''
+      types.submodule {
+        options = {
+          ${mkAttributes typ.attributes or {}}
+        };
+      }
+    '';
+    listof = "types.listOf (${submod})";
+    attrsof = "types.attrsOf (${submod})";
 
-      mode = typ.nesting_mode or "single";
-    in
+    mode = typ.nesting_mode or "single";
+  in
     builtins.addErrorContext "[tofunix] while converting nested type ${builtins.toJSON typ}" (
-      if mode == "list" || mode == "set" then
-        listof
-      else if mode == "map" then
-        attrsof
-      else
-        submod
+      if mode == "list" || mode == "set"
+      then listof
+      else if mode == "map"
+      then attrsof
+      else submod
     );
 
   mkAttributes = src:
@@ -89,7 +88,12 @@
           then convertNestedType value.nested_type
           else convertType value.type
         };
-          description = '''${cleanDescription value} ''';
+          description = ${cleanDescription value};
+          ${
+          if computedOnly value
+          then "readOnly = true;"
+          else ""
+        }
         };
       '')
     src);
@@ -97,18 +101,54 @@
 
   getBlocks = resourceType: resourceName: block: isData:
     builtins.addErrorContext "[tofunix] while getting blocks of resource type '${resourceType}'" (
-      concatStrings (mapAttrsToList (name: value:
+      concatStrings (mapAttrsToList (name: value: let
+        mode = value.nesting_mode or "single";
+        minimum = value.min_items or 0;
+        maximum =
+          if builtins.elem mode ["single" "group"]
+          then 1
+          else value.max_items or 0;
+        mkOptName =
+          if minimum > 0
+          then "mkOption"
+          else "mkUnsetOption";
+        bounds = "${toString minimum}..${
+          if maximum == 0
+          then "unbounded"
+          else toString maximum
+        }";
+      in
         builtins.addErrorContext "[tofunix] while generating option for '${name}' (value: ${builtins.toJSON value})"
         # nix
         ''
-          "${name}" = mkUnsetOption {
+          "${name}" = ${mkOptName} {
             type = let mod = (types.submodule {
               options = {
                 ${getAttributes resourceType resourceName value.block isData}
                 ${getBlocks resourceType resourceName value.block isData}
               };
-            }); in types.either mod (types.listOf mod);
-            description = '''${cleanDescription value} ''';
+            });
+              block = ${
+            if mode == "map"
+            then "types.attrsOf mod"
+            else if builtins.elem mode ["single" "group" "list" "set"]
+            then "mod"
+            else throw "Unknown nesting mode '${mode}' for block '${name}'"
+          };
+            in types.either block (types.listOf block);
+            description = ${cleanDescription value};
+            apply = val:
+              if isType "unset" val then val else let
+                blocks = if builtins.isList val then val else [val];
+                count = ${
+            if mode == "map"
+            then "builtins.foldl' (total: item: total + builtins.length (builtins.attrNames item)) 0 blocks"
+            else "builtins.length blocks"
+          };
+              in
+                if count >= ${toString minimum} && (${toString maximum} == 0 || count <= ${toString maximum})
+                then val
+                else throw (${escapeNixString "Nested block '${name}' expects ${bounds} blocks; got "} + toString count);
           };
         '') (block.block_types or {}))
     );
@@ -130,7 +170,12 @@
             then convertNestedType value.nested_type
             else convertType value.type
           };
-            description = '''${cleanDescription value} ''';
+            description = ${cleanDescription value};
+            ${
+            if computedOnly value
+            then "readOnly = true;"
+            else ""
+          }
             apply = val: if val ? __toString then builtins.toString val else val;
           };
         '')
@@ -276,7 +321,7 @@
               ${getBlocks resourceType "\${name}" value.block isData}
             };
           }));
-          description = '''${cleanDescription value.block} ''';
+          description = ${cleanDescription value.block};
         };
       '')
     schema);
@@ -353,7 +398,7 @@
               ${providerAttributes}
             };
           }));
-          description = '''${cleanDescription spec.provider.block}''';
+          description = ${cleanDescription spec.provider.block};
         };
 
         # required for looking up the suboptions
