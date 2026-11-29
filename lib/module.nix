@@ -141,6 +141,16 @@ in {
               Terraform backend settings.
             '';
           };
+          encryption = mkUnsetOption {
+            type = types.attrs;
+            description = ''
+              State and plan encryption: `key_provider`, `method`, `state` and
+              `plan`, emitted as the `terraform.encryption` stanza. Emit OpenTofu's
+              JSON block shape: labelled blocks are lists of objects
+              (`key_provider = [ { openbao.main = { ... }; } ]`), references are
+              `"''${key_provider.openbao.main}"`.
+            '';
+          };
         };
       };
       description = ''

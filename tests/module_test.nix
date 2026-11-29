@@ -36,6 +36,21 @@ in {
               terraform.backend.s3 = {
                 bucket = "my-bucket";
               };
+              terraform.encryption = {
+                key_provider = [
+                  {
+                    openbao.openbao = {
+                      address = "https://bao.test:8210";
+                      key_name = "tofu-state";
+                      token = "test-token";
+                    };
+                  }
+                ];
+                method = [
+                  { aes_gcm.main.keys = "\${key_provider.openbao.openbao}"; }
+                ];
+                state.method = "method.aes_gcm.main";
+              };
             };
           };
           jsonFile = eval.config.finalPackage;
@@ -58,6 +73,9 @@ in {
             assert "'$(jq -r '.variable.test_var.default' ${jsonFile})' = 'hello'" "variable default should be correct"
             assert "'$(jq -r '.resource.null_resource.[0].example.triggers.value' ${jsonFile})' = '${escapedReference}'" "resource trigger should be a reference"
             assert "'$(jq -r '.terraform.backend.s3.bucket' ${jsonFile})' = 'my-bucket'" "terraform backend should be configured"
+            assert "'$(jq -r '.terraform.encryption.key_provider[0].openbao.openbao.key_name' ${jsonFile})' = 'tofu-state'" "terraform encryption key provider should be configured"
+            assert "'$(jq -r '.terraform.encryption.state.method' ${jsonFile})' = 'method.aes_gcm.main'" "terraform encryption state method should be configured"
+            assert "$(jq -r '.terraform.encryption.method[0].aes_gcm.main.keys' ${jsonFile} | grep -c 'key_provider.openbao.openbao') = 1" "terraform encryption method should reference the key provider"
           '';
       }
       {
